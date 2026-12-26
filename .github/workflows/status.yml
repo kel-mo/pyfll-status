@@ -1,0 +1,111 @@
+name: status
+
+# Ask apt whether every pyfll profile could be installed today, from one minimal
+# chroot per architecture, and publish the answers as a page. A profile that
+# can't be installed turns its square red, not the run.
+
+on:
+  schedule:
+    - cron: '47 16 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: status
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container:
+      image: debian:sid
+      # systemd-nspawn mounts
+      options: --privileged
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Install pyfll's dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            btrfs-progs ca-certificates gdisk git gpg mmdebstrap mtools \
+            python3 python3-configobj python3-debian systemd-container wget xorriso
+          # no systemd in here for it to register with
+          mv /usr/bin/systemd-nspawn /usr/bin/systemd-nspawn.real
+          printf '#!/bin/sh\nexec systemd-nspawn.real --register=no --keep-unit "$@"\n' > /usr/bin/systemd-nspawn
+          chmod +x /usr/bin/systemd-nspawn
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fullstory/pyfll
+          path: pyfll
+          persist-credentials: false
+
+      - name: Audit
+        run: |
+          sed -i "s|@ARCH@|$ARCH|" fll.conf
+          # in the workspace: the audit's overlays can't sit on the container's
+          mkdir -p build logs
+          log=logs/$ARCH.log
+          pyfll/fll -c fll.conf -b "$PWD/build" --audit --profiles all --no-report > "$log" 2>&1 || :
+          cat "$log"
+          grep -q 'audit summary' "$log"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ${{ matrix.arch }}
+          path: logs/
+          retention-days: 7
+
+  page:
+    needs: audit
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: logs
+          merge-multiple: true
+
+      - name: Write the page
+        run: |
+          # yesterday's answers, for how long something has been red
+          curl -fsS -o previous.json \
+            "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/status.json" || :
+          ./page.py logs previous.json site
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
