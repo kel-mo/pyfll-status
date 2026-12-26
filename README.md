@@ -5,8 +5,8 @@ profile today? <https://kel-mo.github.io/pyfll-status/> answers that once a day,
 for amd64 and arm64, from the Debian and aptosid archives.
 
 It runs `fll --audit --profiles all` in one minimal chroot per architecture.
-Nothing is installed or built, so green does not promise that
-an image builds or boots.
+Nothing is installed or built, so green does not promise that an image builds
+or boots.
 
 - `.github/workflows/status.yml` runs the audits and publishes the page.
 - `fll.conf` is the chroot.
