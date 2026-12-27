@@ -2,12 +2,16 @@ name: status
 
 # Ask apt whether every pyfll profile could be installed today, from one minimal
 # chroot per architecture, and publish the answers as a page. A profile that
-# can't be installed turns its square red, not the run.
+# can't be installed turns its square red, not the run. The nightly test images
+# are built elsewhere: whoever builds them starts this workflow with the results.
 
 on:
   schedule:
     - cron: '47 16 * * *'
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: Results of the nightly test images, as JSON (README.md)
 
 permissions: {}
 
@@ -97,11 +101,15 @@ jobs:
           merge-multiple: true
 
       - name: Write the page
+        env:
+          NIGHTLY: ${{ inputs.nightly }}
         run: |
-          # yesterday's answers, for how long something has been red
+          # the last answers, for how long something has been red and for the
+          # test images when this run brings none
           curl -fsS -o previous.json \
             "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/status.json" || :
-          ./page.py logs previous.json site
+          printf '%s' "$NIGHTLY" > nightly.json
+          ./page.py logs previous.json nightly.json site
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

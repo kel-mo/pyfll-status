@@ -1,21 +1,32 @@
 # pyfll-status
 
-Can apt install every package of every [pyfll](https://github.com/fullstory/pyfll)
-profile today? <https://kel-mo.github.io/pyfll-status/> answers that once a day,
-for amd64 and arm64, from the Debian and aptosid archives.
+<https://kel-mo.github.io/pyfll-status/> answers two questions about every
+[pyfll](https://github.com/fullstory/pyfll) profile, for amd64 and arm64:
 
-It runs `fll --audit --profiles all` in one minimal chroot per architecture.
-Nothing is installed or built, so green does not promise that an image builds
-or boots.
+- **Can it be installed?** `fll --audit --profiles all` asks apt, in one minimal
+  chroot per architecture, whether every package is in the Debian and aptosid
+  archives today. Nothing is installed or built.
+- **Was it built, and did it boot?** Nightly test images answer that for the
+  profiles that have one. They are built elsewhere and also use the development
+  packages of [kel-mo/apt](https://github.com/kel-mo/apt).
 
 - `.github/workflows/status.yml` runs the audits and publishes the page.
 - `fll.conf` is the chroot.
 - `page.py` turns the logs into `index.html` and `status.json`. The last
   `status.json` is where it finds how long something has been red.
 
+The test images' results come in as the workflow's `nightly` input:
+
+    {"night": "2026-12-26T18:59:16+00:00",
+     "images": [{"image": "kodi", "arch": "amd64",
+                 "profiles": ["kde-lite", "kodi-flatpak"],
+                 "failed": ["toram boot failed"]}]}
+
+A run without them, such as the daily one, keeps the last ones with their date.
+
 To try the page on your own log, name it after its architecture:
 
     mkdir logs && cp audit.log logs/amd64.log
-    ./page.py logs none site
+    ./page.py logs none none site
 
 This is a trial. If it proves useful, it moves to fullstory.
