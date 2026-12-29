@@ -3,12 +3,16 @@
 <https://kel-mo.github.io/pyfll-status/> answers two questions about every
 [pyfll](https://github.com/fullstory/pyfll) profile, for amd64 and arm64:
 
-- **Can it be installed?** `fll --audit --profiles all` asks apt, in one minimal
+- **Can it be built?** `fll --audit --profiles all` asks apt, in one minimal
   chroot per architecture, whether every package is in the Debian and aptosid
   archives today. Nothing is installed or built.
 - **Was it built, and did it boot?** Nightly test images answer that for the
   profiles that have one. They are built elsewhere and also use the development
   packages of [kel-mo/apt](https://github.com/kel-mo/apt).
+
+The `-lite` and `-stripped` variants share the row of their profile. The row is
+red when the variant in the test images is broken, or `-lite` where there is no
+image, and amber when that is fine but not every variant can be built.
 
 - `.github/workflows/status.yml` runs the audits and publishes the page.
 - `fll.conf` is the chroot.

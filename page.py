@@ -20,6 +20,11 @@ STALE = timedelta(hours=36)
 LINE = re.compile(r"^(\S+ \S+),\d+ (\w+)\s+- (.*)$")
 START = re.compile(r"^(\S+) - auditing package selection\.\.\.$")
 VERDICT = re.compile(r"^  (ok  |FAIL) (\S+): (.*)$")
+MARKS = {"ok": "<b>✓</b> ", "some": "<b>!</b> ", "red": "<b>✗</b> ", "none": ""}
+# pyfll's count of what it left out, the only difference between variants
+COUNT = re.compile(r"\n\(\d+ downstream .*\)$")
+# smaller variants share the row of the profile they are named after
+VARIANT = re.compile(r"-(lite|stripped)$")
 
 
 def read_log(path):
@@ -143,28 +148,35 @@ def day(stamp):
     return datetime.fromisoformat(stamp).strftime("%-d %b")
 
 
-def cell(result):
-    if not result or "ok" not in result:
-        return '<td class="none">not checked</td>'
-    if result["ok"]:
-        return f'<td class="ok" title="{escape(result["text"])}"><b>✓</b> ok</td>'
-    return f'<td class="red"><b>✗</b> since {day(result["since"])}</td>'
+def families(status, tests):
+    """Return {row: [profile, ...]}, the variant the test images use first."""
+    out = {}
+    for name in sorted(status["profiles"].keys() | tests.keys()):
+        out.setdefault(VARIANT.sub("", name), []).append(name)
+    for names in out.values():
+        names.sort(key=lambda name: not name.endswith("-lite"))
+    return out
 
 
-def nightly_cell(images, stale):
-    if not images:
-        return '<td class="none">not built</td>'
-    if stale:
-        return f'<td class="none">not tested since {day(stale)}</td>'
-    title = escape(", ".join(i["image"] for i in images))
-    reds = [i["since"] for i in images if i["failed"]]
-    if reds:
-        return f'<td class="red" title="{title}"><b>✗</b> since {day(min(reds))}</td>'
-    return f'<td class="ok" title="{title}"><b>✓</b> ok</td>'
+def judge(names, arch, status, tests):
+    """Return (ok, some, red or none, text) for a row on one architecture."""
+    audits = {name: status["profiles"].get(name, {}).get(arch, {}) for name in names}
+    missing = {name: a["since"] for name, a in audits.items() if a.get("ok") is False}
+    images = [i for name in names for i in tests.get(name, {}).get(arch, [])]
+    broken = [i["since"] for i in images if i["failed"]]
+    if broken:
+        return "red", day(min(broken))
+    if not any("ok" in a for a in audits.values()):
+        return "none", "not checked"
+    if names[0] in missing and not images:
+        return "red", day(missing[names[0]])
+    if missing:
+        return "some", day(min(missing.values()))
+    return "ok", "boots" if images else "buildable"
 
 
-def details(status, tests):
-    """One block per profile that is red somewhere, equal reasons joined."""
+def details(status, tests, rows):
+    """One block per row that is not all green, equal reasons joined."""
     out = []
     for arch, info in status["arches"].items():
         if info["failure"]:
@@ -172,67 +184,60 @@ def details(status, tests):
                 f"<h3>{arch}: not checked</h3>"
                 f"<pre>{escape(chr(10).join(info['failure']))}</pre>"
             )
-    for name in sorted(status["profiles"].keys() | tests.keys()):
+    for row, names in rows.items():
         reasons = {}
         for arch in ARCHES:
-            result = status["profiles"].get(name, {}).get(arch, {})
-            if result.get("ok") is False:
-                why = "\n".join(result["why"]) or result["text"]
-                reasons.setdefault(("can't be installed", why), []).append(arch)
+            for name in names:
+                result = status["profiles"].get(name, {}).get(arch, {})
+                if result.get("ok") is False:
+                    why = COUNT.sub("", "\n".join(result["why"])) or result["text"]
+                    where = reasons.setdefault(("can't be built", why), {})
+                    where.setdefault(name, []).append(arch)
             failed = [
                 f"{i['image']}: {why}"
+                for name in names
                 for i in tests.get(name, {}).get(arch, [])
                 for why in i["failed"]
             ]
             if failed:
-                reasons["test images", "\n".join(failed)] = [arch]
+                where = reasons.setdefault(("failed", "\n".join(failed)), {})
+                where.setdefault("test image", []).append(arch)
         if reasons:
-            out.append(f'<h3 id="{escape(name)}">{escape(name)}</h3>')
+            out.append(f'<h3 id="{escape(row)}">{escape(row)}</h3>')
         for (what, why), where in reasons.items():
-            out.append(f"<p>{' and '.join(where)} {what}</p><pre>{escape(why)}</pre>")
+            same = {}
+            for name, arches in where.items():
+                same.setdefault(" and ".join(arches), []).append(name)
+            lines = [f"{', '.join(who)} {what} on {on}" for on, who in same.items()]
+            out.append(f"<p>{escape('; '.join(lines))}</p><pre>{escape(why)}</pre>")
     return "<h2>What is wrong</h2>\n" + "\n".join(out) if out else ""
-
-
-def headline(status, tests):
-    """How many profiles are fine, for each architecture."""
-    out = []
-    for arch in ARCHES:
-        results = [p.get(arch, {}).get("ok") for p in status["profiles"].values()]
-        results = [ok for ok in results if ok is not None]
-        good = f"{sum(results)} of {len(results)}" if results else "not checked"
-        out.append(f"<li><b>{good}</b> install on {arch}</li>")
-    for arch in ARCHES:
-        results = [not any(i["failed"] for i in t[arch]) for t in tests.values() if arch in t]
-        if results:
-            out.append(f"<li><b>{sum(results)} of {len(results)}</b> boot on {arch}</li>")
-    return "\n".join(out)
 
 
 def page(status):
     updated = datetime.fromisoformat(status["updated"])
-    nightly = status["nightly"]
-    tests = by_profile(nightly)
-    arches = "".join(f'<th scope="col">{arch}</th>' for arch in ARCHES)
-    groups = f'<th colspan="{len(ARCHES)}" scope="colgroup">Can be installed</th>'
-    booted = stale = ""
+    tests = by_profile(status["nightly"])
+    booted = ""
     if tests:
-        arches += arches
-        groups += f'<th colspan="{len(ARCHES)}" scope="colgroup">Built and booted</th>'
-        night = datetime.fromisoformat(nightly["night"])
+        night = datetime.fromisoformat(status["nightly"]["night"])
         booted = night.strftime(" Test images built and booted %-d %B %Y, %H:%M UTC.")
         if datetime.now(timezone.utc) - night > STALE:
-            stale = nightly["night"]
-    current = {} if stale else tests
+            tests = {}
+            booted = night.strftime(" The last test images, from %-d %B %Y, are too old to count.")
+    variants = families(status, tests)
+    good = dict.fromkeys(ARCHES, 0)
     rows = []
-    for name in sorted(status["profiles"].keys() | tests.keys()):
-        results, images = status["profiles"].get(name, {}), tests.get(name, {})
-        red = any(r.get("ok") is False for r in results.values()) or any(
-            i["failed"] for i in sum(current.get(name, {}).values(), [])
-        )
-        label = f'<a href="#{escape(name)}">{escape(name)}</a>' if red else escape(name)
-        cells = "".join(cell(results.get(arch)) for arch in ARCHES)
-        if tests:
-            cells += "".join(nightly_cell(images.get(arch), stale) for arch in ARCHES)
+    for row, names in variants.items():
+        results = [judge(names, arch, status, tests) for arch in ARCHES]
+        cells = ""
+        for arch, (state, text) in zip(ARCHES, results):
+            good[arch] += state == "ok"
+            cells += f'<td class="{state}">{MARKS[state]}{text}</td>'
+        label = escape(row)
+        if any(state in ("red", "some") for state, _ in results):
+            label = f'<a href="#{label}">{label}</a>'
+        others = ", ".join(name.removeprefix(row) for name in sorted(names) if name != row)
+        if others and row in names:
+            label += f" <small>{escape(others)}</small>"
         rows.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
     run = "{}/{}/actions/runs/{}".format(
         *(os.environ.get(f"GITHUB_{v}", "") for v in ("SERVER_URL", "REPOSITORY", "RUN_ID"))
@@ -240,11 +245,12 @@ def page(status):
     return TEMPLATE.format(
         updated=updated.strftime("%-d %B %Y, %H:%M UTC"),
         booted=booted,
-        headline=headline(status, current),
-        groups=groups,
-        arches=arches,
+        headline="\n".join(
+            f"<li><b>{n} of {len(rows)}</b> fine on {arch}</li>" for arch, n in good.items()
+        ),
+        arches="".join(f'<th scope="col">{arch}</th>' for arch in ARCHES),
         rows="\n".join(rows),
-        details=details(status, current),
+        details=details(status, tests, variants),
         run=escape(run),
     )
 
@@ -256,9 +262,11 @@ TEMPLATE = """<!DOCTYPE html>
 <title>pyfll profile status</title>
 <style>
 :root {{ color-scheme: light dark; --bg: #ffffff; --ink: #191919; --soft: #5f5f5f;
-  --line: #dedede; --ok: #0aac23; --red: #dc3c3d; --ok-bg: #e9f7eb; --red-bg: #fbdcdc; }}
+  --line: #dedede; --ok: #0aac23; --red: #dc3c3d; --some: #b26a00;
+  --ok-bg: #e9f7eb; --red-bg: #fbdcdc; --some-bg: #fff0d6; }}
 @media (prefers-color-scheme: dark) {{ :root {{ --bg: #191919; --ink: #efefef;
-  --soft: #a8a8a8; --line: #3a3a3a; --ok-bg: #1b3020; --red-bg: #552325; }} }}
+  --soft: #a8a8a8; --line: #3a3a3a; --ok-bg: #1b3020; --red-bg: #552325;
+  --some: #ffb74d; --some-bg: #44320f; }} }}
 body {{ background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif;
   max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }}
 h1 {{ margin-bottom: 0; }} h1 + p {{ margin-top: .25rem; color: var(--soft); }}
@@ -271,7 +279,8 @@ th, td {{ text-align: left; padding: .35rem .75rem; border-bottom: 1px solid var
 th {{ font-weight: 600; }} tbody th {{ font-weight: 400; }}
 td.ok {{ background: var(--ok-bg); }} td.ok b {{ color: var(--ok); }}
 td.red {{ background: var(--red-bg); font-weight: 600; }}
-td.red b {{ color: var(--red); }} td.none {{ color: var(--soft); }}
+td.red b {{ color: var(--red); }} td.none, small {{ color: var(--soft); }}
+td.some {{ background: var(--some-bg); font-weight: 600; }} td.some b {{ color: var(--some); }}
 a {{ color: inherit; }}
 pre {{ border: 1px solid var(--line); border-radius: 4px; padding: .75rem;
   white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }}
@@ -284,8 +293,7 @@ footer {{ color: var(--soft); margin: 2rem 0; }}
 </ul>
 <div class="wide"><table>
 <thead>
-<tr><th rowspan="2" scope="col">Profile</th>{groups}</tr>
-<tr>{arches}</tr>
+<tr><th scope="col">Profile</th>{arches}</tr>
 </thead>
 <tbody>
 {rows}
@@ -293,10 +301,12 @@ footer {{ color: var(--soft); margin: 2rem 0; }}
 </table></div>
 {details}
 <footer>
-<p>"Can be installed" asks whether apt finds every package of a profile in the Debian and
-aptosid archives today. "Built and booted" is about nightly test images, which also use
-the development packages of <a href="https://github.com/kel-mo/apt">kel-mo/apt</a>; not
-every profile has one.</p>
+<p><b>✓ boots</b>: the nightly test image boots, and every variant can be built from
+today's Debian and aptosid archives. <b>✓ buildable</b>: every variant can be built, there
+is no test image. <b>!</b>: the test image or -lite is fine, but not every variant can be
+built since that day. <b>✗</b>: broken since that day.</p>
+<p>Test images also use the development packages of
+<a href="https://github.com/kel-mo/apt">kel-mo/apt</a>.</p>
 <p><a href="{run}">Logs of this run</a>, <a href="status.json">status.json</a>,
 <a href="https://github.com/fullstory/pyfll">pyfll</a></p>
 </footer>
