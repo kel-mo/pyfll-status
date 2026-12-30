@@ -10,6 +10,9 @@
   profiles that have one. They are built elsewhere and also use the development
   packages of [kel-mo/apt](https://github.com/kel-mo/apt).
 
+A second table shows how the test images were booted and installed. Not every
+way runs every night, so each keeps its last result, for two weeks.
+
 The `-lite` and `-stripped` variants share the row of their profile. The row is
 red when the variant in the test images is broken, or `-lite` where there is no
 image, and amber when that is fine but not every variant can be built.
@@ -24,7 +27,10 @@ The test images' results come in as the workflow's `nightly` input:
     {"night": "2026-12-26T18:59:16+00:00",
      "images": [{"image": "kodi", "arch": "amd64",
                  "profiles": ["kde-lite", "kodi-flatpak"],
-                 "failed": ["toram boot failed"]}]}
+                 "failed": ["toram boot failed"]}],
+     "ways": [{"way": "toram", "arch": "amd64", "failed": true}]}
+
+`WAYS` in `page.py` names the ways the page shows.
 
 A run without them, such as the daily one, keeps the last ones with their date.
 

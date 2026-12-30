@@ -16,6 +16,26 @@ from html import escape
 ARCHES = ["amd64", "arm64"]
 # a nightly older than this says nothing about today
 STALE = timedelta(hours=36)
+# the ways take turns, so each keeps its last result for this long
+WAY_STALE = timedelta(days=14)
+WAYS = {
+    "Booting": {
+        "usb": "USB stick",
+        "persist": "USB stick, persist",
+        "persist-encrypted": "USB stick, persist on LUKS",
+        "http": "HTTP boot",
+        "fromiso": "fromiso",
+        "toram": "toram",
+        "bios": "BIOS",
+    },
+    "Installing": {
+        "ext4": "ext4",
+        "btrfs": "btrfs",
+        "encrypted": "LUKS",
+        "tpm2": "LUKS, TPM2 and PIN",
+        "download": "Downloaded desktop",
+    },
+}
 
 LINE = re.compile(r"^(\S+ \S+),\d+ (\w+)\s+- (.*)$")
 START = re.compile(r"^(\S+) - auditing package selection\.\.\.$")
@@ -112,6 +132,56 @@ def last_nightly(nightly, previous):
         if i["failed"]:
             i["since"] = since.get(i["image"], i["since"])
     return new
+
+
+def last_ways(nightly, previous):
+    """Return {way: {arch: {night, since if red}}}, the new results over the old."""
+    ways = {}
+    try:
+        for way, results in previous["ways"].items():
+            for arch, old in results.items():
+                stamps = {
+                    k: datetime.fromisoformat(v).astimezone(timezone.utc).isoformat()
+                    for k, v in old.items()
+                }
+                ways.setdefault(way, {})[arch] = {"night": stamps["night"]} | stamps
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        ways = {}
+    try:
+        night = datetime.fromisoformat(nightly["night"]).astimezone(timezone.utc).isoformat()
+        for w in nightly["ways"]:
+            result = {"night": night}
+            if w["failed"]:
+                old = ways.get(str(w["way"]), {}).get(str(w["arch"]), {})
+                result["since"] = old.get("since", night)
+            ways.setdefault(str(w["way"]), {})[str(w["arch"])] = result
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        pass
+    return ways
+
+
+def way_rows(ways):
+    """The second table's rows; the first group's heading is the table's own."""
+    out = []
+    for group, labels in WAYS.items():
+        if out:
+            out.append(f'<tr><th scope="rowgroup" colspan="{len(ARCHES) + 1}">{group}</th></tr>')
+        for way, label in labels.items():
+            cells = ""
+            for arch in ARCHES:
+                result = ways.get(way, {}).get(arch)
+                state, text = "none", "–"
+                if result:
+                    night = datetime.fromisoformat(result["night"])
+                    if datetime.now(timezone.utc) - night > WAY_STALE:
+                        text = day(result["night"])
+                    elif "since" in result:
+                        state, text = "red", day(result["since"])
+                    else:
+                        state, text = "ok", ""
+                cells += f'<td class="{state}">{MARKS[state]}{text}</td>'
+            out.append(f'<tr><th scope="row">{label}</th>{cells}</tr>')
+    return "\n".join(out)
 
 
 def by_profile(nightly):
@@ -242,18 +312,32 @@ def page(status):
     run = "{}/{}/actions/runs/{}".format(
         *(os.environ.get(f"GITHUB_{v}", "") for v in ("SERVER_URL", "REPOSITORY", "RUN_ID"))
     )
+    arches = "".join(f'<th scope="col">{arch}</th>' for arch in ARCHES)
     return TEMPLATE.format(
         updated=updated.strftime("%-d %B %Y, %H:%M UTC"),
         booted=booted,
         headline="\n".join(
             f"<li><b>{n} of {len(rows)}</b> fine on {arch}</li>" for arch, n in good.items()
         ),
-        arches="".join(f'<th scope="col">{arch}</th>' for arch in ARCHES),
+        arches=arches,
         rows="\n".join(rows),
+        ways=WAYS_TABLE.format(arches=arches, rows=way_rows(status["ways"]))
+        if status["ways"]
+        else "",
         details=details(status, tests, variants),
         run=escape(run),
     )
 
+
+WAYS_TABLE = """<h2>Boots and installs tested</h2>
+<div class="wide"><table class="ways">
+<thead>
+<tr><th scope="col">Booting</th>{arches}</tr>
+</thead>
+<tbody>
+{rows}
+</tbody>
+</table></div>"""
 
 TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -276,7 +360,8 @@ li b {{ font-size: 1.6rem; display: block; line-height: 1.2; }}
 table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ text-align: left; padding: .35rem .75rem; border-bottom: 1px solid var(--line);
   white-space: nowrap; }}
-th {{ font-weight: 600; }} tbody th {{ font-weight: 400; }}
+th {{ font-weight: 600; }} tbody th[scope=row] {{ font-weight: 400; }}
+.ways th[scope=row] {{ white-space: normal; }}
 td.ok {{ background: var(--ok-bg); }} td.ok b {{ color: var(--ok); }}
 td.red {{ background: var(--red-bg); font-weight: 600; }}
 td.red b {{ color: var(--red); }} td.none, small {{ color: var(--soft); }}
@@ -299,12 +384,17 @@ footer {{ color: var(--soft); margin: 2rem 0; }}
 {rows}
 </tbody>
 </table></div>
+{ways}
 {details}
 <footer>
 <p><b>✓ boots</b>: the nightly test image boots, and every variant can be built from
 today's Debian and aptosid archives. <b>✓ buildable</b>: every variant can be built, there
 is no test image. <b>!</b>: the test image or -lite is fine, but not every variant can be
 built since that day. <b>✗</b>: broken since that day.</p>
+<p>Boots and installs take turns. <b>✓</b>: passed last time; an install counts once the
+new system has booted. A date alone: not tested since. <b>–</b>: not tested. More about
+<a href="https://github.com/fullstory/fll-live-boot#boot-parameters-cheatcodes">toram and
+persist</a> and <a href="https://github.com/fullstory/grub2-fll-fromiso">fromiso</a>.</p>
 <p>Test images also use the development packages of
 <a href="https://github.com/kel-mo/apt">kel-mo/apt</a>.</p>
 <p><a href="{run}">Logs of this run</a>, <a href="status.json">status.json</a>,
@@ -317,7 +407,9 @@ built since that day. <b>✗</b>: broken since that day.</p>
 def main(logs, previous, nightly, site):
     previous = load(previous)
     status = collect(logs, last_reds(previous))
-    status["nightly"] = last_nightly(load(nightly), previous)
+    nightly = load(nightly)
+    status["nightly"] = last_nightly(nightly, previous)
+    status["ways"] = last_ways(nightly, previous)
     os.makedirs(site, exist_ok=True)
     with open(os.path.join(site, "status.json"), "w", encoding="utf-8") as f:
         json.dump(status, f, indent=1, sort_keys=True)
