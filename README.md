@@ -13,6 +13,10 @@
 A second table shows how the test images were booted and installed. Not every
 way runs every night, so each keeps its last result, for two weeks.
 
+At the top is also the day the newest
+[installer image](https://github.com/kel-mo/minimal-installer-nightly) was
+published. It is red when the last run failed or was too long ago.
+
 The `-lite` and `-stripped` variants share the row of their profile. The row is
 red when the variant in the test images is broken, or `-lite` where there is no
 image, and amber when that is fine but not every variant can be built.
@@ -37,6 +41,6 @@ A run without them, such as the daily one, keeps the last ones with their date.
 To try the page on your own log, name it after its architecture:
 
     mkdir logs && cp audit.log logs/amd64.log
-    ./page.py logs none none site
+    ./page.py logs none none none site
 
 This is a trial. If it proves useful, it moves to fullstory.

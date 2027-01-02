@@ -1,9 +1,10 @@
 #!/usr/bin/python3
-"""page.py LOGS PREVIOUS NIGHTLY SITE: turn pyfll's audit logs into a status page.
+"""page.py LOGS PREVIOUS NIGHTLY INSTALLER SITE: turn pyfll's audit logs into a status page.
 
 LOGS holds one <arch>.log per architecture, PREVIOUS is the status.json of
-the last page, NIGHTLY the results of the nightly test images (both may be
-missing), SITE is where index.html and status.json go.
+the last page, NIGHTLY the results of the nightly test images, INSTALLER what
+GitHub says about the installer image (all three may be missing), SITE is where
+index.html and status.json go.
 """
 
 import json
@@ -160,6 +161,52 @@ def last_ways(nightly, previous):
     return ways
 
 
+def last_installer(installer, previous):
+    """Return {url, published, run, failed}, else that of the last page, or None.
+
+    A failed run can leave nothing to download: published is None then.
+    """
+    for data in (installer, previous.get("installer") if isinstance(previous, dict) else None):
+        try:
+            published = None
+            if data["published"] or not data["failed"]:
+                published = datetime.fromisoformat(data["published"])
+                published = published.astimezone(timezone.utc).isoformat()
+            return {
+                "url": str(data["url"]),
+                "published": published,
+                "run": str(data["run"]),
+                "failed": bool(data["failed"]),
+            }
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            pass
+    return None
+
+
+def judge_installer(installer):
+    """Return (the headline's item, the block under "What is wrong")."""
+    if not installer:
+        return "", ""
+    old, when, download = False, "none", "there is no download"
+    if installer["published"]:
+        published = datetime.fromisoformat(installer["published"])
+        old = datetime.now(timezone.utc) - published > STALE
+        when = day(installer["published"])
+        download = f"the download is from {published:%-d %B %Y, %H:%M} UTC"
+    state, mark = ("red", "✗") if old or installer["failed"] else ("ok", "✓")
+    item = (
+        f'\n<li><b><span class="{state}">{mark}</span> {when}</b> '
+        f'<a href="{escape(installer["url"])}">installer image</a></li>'
+    )
+    if state == "ok":
+        return item, ""
+    why = "run</a> failed" if installer["failed"] else "known run</a> was too long ago"
+    return item, (
+        f'<h3>installer image</h3><p><a href="{escape(installer["run"])}">The last {why}, '
+        f"{download}.</p>"
+    )
+
+
 def way_rows(ways):
     """The second table's rows; the first group's heading is the table's own."""
     out = []
@@ -245,9 +292,9 @@ def judge(names, arch, status, tests):
     return "ok", "boots" if images else "buildable"
 
 
-def details(status, tests, rows):
+def details(status, tests, rows, installer):
     """One block per row that is not all green, equal reasons joined."""
-    out = []
+    out = [installer] if installer else []
     for arch, info in status["arches"].items():
         if info["failure"]:
             out.append(
@@ -312,19 +359,21 @@ def page(status):
     run = "{}/{}/actions/runs/{}".format(
         *(os.environ.get(f"GITHUB_{v}", "") for v in ("SERVER_URL", "REPOSITORY", "RUN_ID"))
     )
+    item, wrong = judge_installer(status["installer"])
     arches = "".join(f'<th scope="col">{arch}</th>' for arch in ARCHES)
     return TEMPLATE.format(
         updated=updated.strftime("%-d %B %Y, %H:%M UTC"),
         booted=booted,
         headline="\n".join(
             f"<li><b>{n} of {len(rows)}</b> fine on {arch}</li>" for arch, n in good.items()
-        ),
+        )
+        + item,
         arches=arches,
         rows="\n".join(rows),
         ways=WAYS_TABLE.format(arches=arches, rows=way_rows(status["ways"]))
         if status["ways"]
         else "",
-        details=details(status, tests, variants),
+        details=details(status, tests, variants, wrong),
         run=escape(run),
     )
 
@@ -356,6 +405,7 @@ body {{ background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans
 h1 {{ margin-bottom: 0; }} h1 + p {{ margin-top: .25rem; color: var(--soft); }}
 ul {{ padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: .5rem 2.5rem; }}
 li b {{ font-size: 1.6rem; display: block; line-height: 1.2; }}
+li .ok {{ color: var(--ok); }} li .red {{ color: var(--red); }}
 .wide {{ overflow-x: auto; }}
 table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ text-align: left; padding: .35rem .75rem; border-bottom: 1px solid var(--line);
@@ -395,6 +445,8 @@ built since that day. <b>✗</b>: broken since that day.</p>
 new system has booted. A date alone: not tested since. <b>–</b>: not tested. More about
 <a href="https://github.com/fullstory/fll-live-boot#boot-parameters-cheatcodes">toram and
 persist</a> and <a href="https://github.com/fullstory/grub2-fll-fromiso">fromiso</a>.</p>
+<p>Installer image: the day the newest one was published, nobody has booted it before
+you. <b>✗</b>: the last run failed or was too long ago.</p>
 <p>Test images also use the development packages of
 <a href="https://github.com/kel-mo/apt">kel-mo/apt</a>.</p>
 <p><a href="{run}">Logs of this run</a>, <a href="status.json">status.json</a>,
@@ -404,12 +456,13 @@ persist</a> and <a href="https://github.com/fullstory/grub2-fll-fromiso">fromiso
 """
 
 
-def main(logs, previous, nightly, site):
+def main(logs, previous, nightly, installer, site):
     previous = load(previous)
     status = collect(logs, last_reds(previous))
     nightly = load(nightly)
     status["nightly"] = last_nightly(nightly, previous)
     status["ways"] = last_ways(nightly, previous)
+    status["installer"] = last_installer(load(installer), previous)
     os.makedirs(site, exist_ok=True)
     with open(os.path.join(site, "status.json"), "w", encoding="utf-8") as f:
         json.dump(status, f, indent=1, sort_keys=True)
@@ -418,4 +471,4 @@ def main(logs, previous, nightly, site):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:5])
+    main(*sys.argv[1:6])

@@ -7,7 +7,8 @@ name: status
 
 on:
   schedule:
-    - cron: '47 16 * * *'
+    # after the installer image, whose nightly GitHub starts hours late
+    - cron: '47 18 * * *'
   workflow_dispatch:
     inputs:
       nightly:
@@ -100,6 +101,22 @@ jobs:
           path: logs
           merge-multiple: true
 
+      - name: Look up the installer image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: kel-mo/minimal-installer-nightly
+        run: |
+          gh api "repos/$REPO/releases/tags/nightly" > release.json || :
+          gh api "repos/$REPO/actions/workflows/nightly.yml/runs?branch=main&status=completed&per_page=10" \
+            > runs.json || :
+          jq -n --slurpfile release release.json --slurpfile runs runs.json '
+            $release[0] as $r |
+            (first($runs[0].workflow_runs[] | select(.conclusion != "cancelled")) // error("no run"))
+              as $run |
+            {url: $r.html_url, run: $run.html_url, failed: ($run.conclusion != "success"),
+             published: [$r.assets[] | select(.name | endswith(".iso")).updated_at] | min}
+            ' > installer.json || :
+
       - name: Write the page
         env:
           NIGHTLY: ${{ inputs.nightly }}
@@ -109,7 +126,7 @@ jobs:
           curl -fsS -o previous.json \
             "https://$GITHUB_REPOSITORY_OWNER.github.io/${GITHUB_REPOSITORY#*/}/status.json" || :
           printf '%s' "$NIGHTLY" > nightly.json
-          ./page.py logs previous.json nightly.json site
+          ./page.py logs previous.json nightly.json installer.json site
 
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
